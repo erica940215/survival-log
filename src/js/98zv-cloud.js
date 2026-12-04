@@ -158,7 +158,7 @@ function runResult() {
   const r = S.result, c = String(r.cause || ''); return (r.days || 0) >= 100 || /撐過/.test(c) ? 'win' : /放棄/.test(c) ? 'quit' : 'dead';
 }
 async function runArchive() {
-  if (!PL || !S || !S.runId || !S.sv) return;
+  if (!PL || !S || !S.sv) return; if (!S.runId) { S.runId = Date.now(); if (typeof persistRun === 'function') persistRun(); }
   const code = encodeSave(SLOT); if (!code || !clSafe(code)) return;
   const mode = S.mods && S.mods.forever ? 'forever' : 'normal', day = Number(S.sv.day || (S.result && S.result.days) || 0);
   try {
