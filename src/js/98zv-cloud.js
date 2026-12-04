@@ -151,3 +151,49 @@ rtPanel = function () {
   const t = CL.last ? new Date(CL.last).toTimeString().slice(0, 5) : '未同步';
   return _rtPanelCl().replace('<div class="wm-chips">', '<div class="wm-chips"><button class="pill cl-pill' + (CL.st === 'err' ? ' err' : '') + '" data-a="clUpNow" title="' + esc(CL.msg || '') + '">' + ic + ' ' + (CL.st === 'err' ? '同步失敗' : t) + '</button>');
 };
+
+/* ===== 每一局都存：survival_runs（以 runId 為單位，不會被新局覆蓋） ===== */
+function runResult() {
+  if (!S || S.phase !== 'end' || !S.result) return 'playing';
+  const r = S.result, c = String(r.cause || ''); return (r.days || 0) >= 100 || /撐過/.test(c) ? 'win' : /放棄/.test(c) ? 'quit' : 'dead';
+}
+async function runArchive() {
+  if (!PL || !S || !S.runId || !S.sv) return;
+  const code = encodeSave(SLOT); if (!code || !clSafe(code)) return;
+  const mode = S.mods && S.mods.forever ? 'forever' : 'normal', day = Number(S.sv.day || (S.result && S.result.days) || 0);
+  try {
+    await clSql("insert into public.survival_runs (player_id, run_id, mode, day, result, code) select " + plWho() + ", " + Number(S.runId) + ", '" + mode + "', " + day + ", '" + runResult() + "', '" + code + "' where " + plWho() + " is not null on conflict (player_id, run_id) do update set day = excluded.day, result = excluded.result, code = excluded.code, mode = excluded.mode, updated_at = now();");
+    CL.runAt = Date.now();
+  } catch (e) {}
+}
+const _cloudUpRun = cloudUp;
+cloudUp = async function (n, quiet) { await _cloudUpRun(n, quiet); if (n === SLOT && CL.st === 'ok') runArchive(); };
+// 一局結束（死亡／通關）立刻存
+const _finishRunCl = finishRun;
+finishRun = function (res) { _finishRunCl(res); setTimeout(() => { if (typeof persistRun === 'function') persistRun(); cloudUp(SLOT, true); }, 800); };
+// 開新局一定有 runId
+const _startSvRun = startSurvive;
+startSurvive = function () { _startSvRun.apply(this, arguments); if (S && !S.runId) S.runId = Date.now(); };
+// 我的紀錄列表
+async function runList() {
+  try { CL.runs = await clSql('select run_id, mode, day, result, started_at, updated_at from public.survival_runs where player_id = ' + plWho() + ' order by started_at desc limit 30;'); }
+  catch (e) { CL.runs = []; }
+  render();
+}
+ACT.runsOpen = function () { UI.runsOpen = !UI.runsOpen; if (UI.runsOpen) { CL.runs = null; runList(); } render(); };
+const _viewTitleRuns = viewTitle;
+viewTitle = function () {
+  let h = _viewTitleRuns();
+  const warn = !PL ? '<div class="cl-warn">⚠️ 沒有登入，這局的紀錄<b>不會</b>存到雲端。</div>' : '';
+  if (!PL) return h.replace('<div class="cl-box">', '<div class="cl-box">' + warn);
+  let r = '<div class="row-btns"><button class="btn ghost" data-a="runsOpen">📜 我的每局紀錄' + (UI.runsOpen ? ' ▲' : ' ▼') + '</button></div>';
+  if (UI.runsOpen) {
+    if (CL.runs == null) r += '<p class="meta">讀取中……</p>';
+    else if (!CL.runs.length) r += '<p class="meta">還沒有紀錄。開始玩之後，每一局都會自動存在這裡。</p>';
+    else r += '<div class="run-list">' + CL.runs.map(x => { const t = new Date(x.started_at); return '<div class="run-row"><span>' + (x.mode === 'forever' ? '🌱 永久' : '⚔️ 一般') + '</span><span>' + (t.getMonth() + 1) + '/' + t.getDate() + ' 開局</span><span>第 ' + x.day + ' 天</span><span class="rs-' + x.result + '">' + ({ playing: '進行中', dead: '💀 陣亡', win: '🏆 通關', quit: '🏳️ 放棄' }[x.result] || x.result) + '</span></div>'; }).join('') + '</div>';
+  }
+  return h.replace('<p class="meta">玩的時候每天早上', r + '<p class="meta">每一局都會分開存，不會互相覆蓋。玩的時候每天早上');
+};
+// 遊戲中沒登入：右上角提醒一次
+const _rtPanelRun = rtPanel;
+rtPanel = function () { const h = _rtPanelRun(); return PL ? h : h.replace('<div class="wm-chips">', '<div class="wm-chips"><span class="pill cl-pill err">⚠️ 未登入，紀錄不會上雲端</span>'); };

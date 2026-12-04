@@ -745,3 +745,6 @@ body.dark .cl-box,:root[data-theme=dark] .cl-box{background:rgba(255,255,255,.05
 .ls-center .rt-sp{bottom:4px;opacity:.85}.ls-center .rt-sp:hover{opacity:1}
 .ls-center .rt-q{max-width:40%}
 .fq-bt{flex-wrap:wrap}.ls-center .rt-q{max-width:46%}.ls-left .sug{margin-bottom:2px}
+.cl-warn{background:#3a2420;color:#ffcfbf;border:1px solid #a5483a;border-radius:8px;padding:6px 10px;margin-bottom:8px;font-size:13px}
+.run-list{display:flex;flex-direction:column;gap:4px;margin:6px 0}.run-row{display:grid;grid-template-columns:70px 1fr 70px 70px;gap:6px;font-size:13px;padding:5px 8px;background:#232933;color:#f3f0e6;border-radius:6px}
+.rs-dead{color:#ff9a8a}.rs-win{color:#ecd27a}.rs-playing{color:#9fd3a8}
