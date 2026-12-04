@@ -26,6 +26,23 @@ async function clSql(q) {
   const r = await m.callTool('Supabase', 'execute_sql', { project_id: CLOUD_PROJECT, query: q });
   return clRows(r && r.payload !== undefined ? r.payload : r);
 }
+/* 統一走資料庫函式：在 Claude 裡用連接器，在一般網站（GitHub Pages）直接連 Supabase */
+const SB_URL = 'https://pujvupwghochfklrgvtq.supabase.co', SB_KEY = 'sb_publishable_jHEGIwFLfpGOriA-ijixGg_dytbHXQH';
+const sqv = v => v == null ? 'null' : typeof v === 'number' ? String(Number(v)) : "'" + String(v).replace(/'/g, "''") + "'";
+async function clRpc(fn, args) {
+  const m = await clMcp();
+  if (m) {
+    const r = await m.callTool('Supabase', 'execute_sql', { project_id: CLOUD_PROJECT, query: 'select * from public.' + fn + '(' + Object.entries(args).map(([k, v]) => k + ' => ' + sqv(v)).join(', ') + ');' });
+    return clRows(r && r.payload !== undefined ? r.payload : r);
+  }
+  let res;
+  try { res = await fetch(SB_URL + '/rest/v1/rpc/' + fn, { method: 'POST', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }); }
+  catch (e) { throw new Error('連不上網路'); }
+  if (!res.ok) throw new Error('雲端錯誤 ' + res.status);
+  const t = await res.text(); if (!t) return [];
+  const d = JSON.parse(t); return Array.isArray(d) ? d : [{ [fn]: d }];
+}
+const me = () => ({ p_id: Number(PL.id), p_tok: PL.tok });
 const clSafe = s => /^SLOG1:[A-Za-z0-9+/=]+$/.test(s);
 /* ===== 玩家檔案 ===== */
 const PL_KEY = 'survival-log-player', OWN_KEY = 'survival-log-owner';
@@ -36,7 +53,7 @@ const nameOk = n => /^[A-Za-z0-9_\u4e00-\u9fff]{2,16}$/.test(n);
 function clearLocal() { for (const n of [1, 2, 3]) { localStorage.removeItem(jkeyOf(n)); localStorage.removeItem(rkeyOf(n)); } J = loadJournal(); SAVED = loadSavedRun(); }
 async function upAll(quiet) { for (const n of [1, 2, 3]) if (encodeSave(n)) await cloudUp(n, true); }
 async function downAll() {
-  const r = await clSql('select slot, code from public.survival_saves where player_id = ' + plWho() + ';');
+  const r = await clRpc('sv_codes', Object.assign(me(), { p_slot: null }));
   for (const row of r) if (clSafe(row.code)) { const d = decodeSave(row.code); if (d.j) localStorage.setItem(jkeyOf(row.slot), JSON.stringify(d.j)); if (d.r) localStorage.setItem(rkeyOf(row.slot), JSON.stringify(d.r)); }
   J = loadJournal(); SAVED = loadSavedRun(); return r.length;
 }
@@ -58,16 +75,13 @@ Object.assign(ACT, {
     if (pw.length < 4) { UI.plMsg = '密碼至少 4 個字。'; render(); return; }
     UI.plMsg = reg ? '註冊中……' : '登入中……'; UI.plName = name.trim(); render();
     const tok = Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('');
-    const q = reg
-      ? 'insert into public.survival_players (name, pw_hash, token, last_login) values (' + sq(name.trim()) + ', crypt(' + sq(pw) + ", gen_salt('bf')), " + sq(tok) + ', now()) on conflict (name) do nothing returning id, name, token;'
-      : 'update public.survival_players set token = ' + sq(tok) + ', last_login = now() where name = ' + sq(name.trim()) + ' and pw_hash = crypt(' + sq(pw) + ', pw_hash) returning id, name, token;';
-    clSql(q).then(r => { if (!r.length) { UI.plMsg = reg ? '這個帳號已經有人用了，換一個，或直接登入。' : '帳號或密碼不對。'; render(); return; } return plEnter(r[0], reg); })
+    clRpc(reg ? 'sv_register' : 'sv_login', { p_name: name.trim(), p_pw: pw, p_tok: tok }).then(r => { if (!r.length) { UI.plMsg = reg ? '這個帳號已經有人用了，換一個，或直接登入。' : '帳號或密碼不對。'; render(); return; } return plEnter(r[0], reg); })
       .catch(e => { UI.plMsg = '連線失敗：' + e.message; render(); });
   },
   plLogout() {
     const done = () => { UI.plMsg = ''; clearLocal(); localStorage.removeItem(OWN_KEY); localStorage.removeItem(PL_KEY); PL = null; CL.list = null; CL.msg = '已登出，這台裝置的存檔已清空（都在雲端）。'; render(); };
     UI.plMsg = '登出前先把存檔傳上雲端……'; render();
-    upAll(true).then(() => clSql('update public.survival_players set token = null where id = ' + Number(PL.id) + ' and token = ' + sq(PL.tok) + ';')).then(done, done);
+    upAll(true).then(() => clRpc('sv_logout', me())).then(done, done);
   },
   plSkip() { UI.plSkip = true; render(); }, plShow() { UI.plSkip = false; render(); }
 });
@@ -78,20 +92,21 @@ async function cloudUp(n, quiet) {
   CL.busy = true; CL.st = 'up'; if (!quiet) render();
   try {
     const inf = clInfo(n);
-    await clSql("insert into public.survival_saves (player_id, slot, code, day, mode, updated_at) select " + plWho() + ", " + Number(n) + ", '" + code + "', " + Number(inf.day || 0) + ", '" + (inf.mode === 'forever' ? 'forever' : 'normal') + "', now() where " + plWho() + " is not null on conflict (player_id, slot) do update set code = excluded.code, day = excluded.day, mode = excluded.mode, updated_at = now();");
+    const ok = await clRpc('sv_save', Object.assign(me(), { p_slot: Number(n), p_code: code, p_day: Number(inf.day || 0), p_mode: inf.mode === 'forever' ? 'forever' : 'normal' }));
+    if (!ok.length || ok[0].sv_save === false) throw new Error('登入過期，請重新登入');
     CL.st = 'ok'; CL.last = Date.now(); CL.msg = '☁️ 存檔 ' + n + ' 已上傳（' + new Date().toTimeString().slice(0, 5) + '）'; CL.list = null;
   } catch (e) { CL.st = 'err'; CL.msg = '上傳失敗：' + (e.code === 'nomcp' ? e.message : (e.message || '連不上雲端')); }
   CL.busy = false; render();
 }
 async function cloudList() {
-  try { CL.list = await clSql('select slot, day, mode, updated_at from public.survival_saves where player_id = ' + plWho() + ' order by slot;'); CL.st = CL.st === 'err' ? 'idle' : CL.st; }
+  try { CL.list = await clRpc('sv_list', me()); CL.st = CL.st === 'err' ? 'idle' : CL.st; }
   catch (e) { CL.list = []; CL.st = 'err'; CL.msg = e.message; }
   render();
 }
 async function cloudDown(n) {
   if (CL.busy) return; CL.busy = true; CL.msg = '下載中……'; render();
   try {
-    const r = await clSql('select code from public.survival_saves where player_id = ' + plWho() + ' and slot = ' + Number(n) + ';');
+    const r = await clRpc('sv_codes', Object.assign(me(), { p_slot: Number(n) }));
     if (!r.length || !clSafe(r[0].code)) throw new Error('雲端沒有存檔 ' + n + '。');
     const d = decodeSave(r[0].code);
     if (d.j) localStorage.setItem(jkeyOf(n), JSON.stringify(d.j)); else localStorage.removeItem(jkeyOf(n));
@@ -162,7 +177,7 @@ async function runArchive() {
   const code = encodeSave(SLOT); if (!code || !clSafe(code)) return;
   const mode = S.mods && S.mods.forever ? 'forever' : 'normal', day = Number(S.sv.day || (S.result && S.result.days) || 0);
   try {
-    await clSql("insert into public.survival_runs (player_id, run_id, mode, day, result, code) select " + plWho() + ", " + Number(S.runId) + ", '" + mode + "', " + day + ", '" + runResult() + "', '" + code + "' where " + plWho() + " is not null on conflict (player_id, run_id) do update set day = excluded.day, result = excluded.result, code = excluded.code, mode = excluded.mode, updated_at = now();");
+    await clRpc('sv_run', Object.assign(me(), { p_run: Number(S.runId), p_mode: mode, p_day: day, p_result: runResult(), p_code: code }));
     CL.runAt = Date.now();
   } catch (e) {}
 }
@@ -176,7 +191,7 @@ const _startSvRun = startSurvive;
 startSurvive = function () { _startSvRun.apply(this, arguments); if (S && !S.runId) S.runId = Date.now(); };
 // 我的紀錄列表
 async function runList() {
-  try { CL.runs = await clSql('select run_id, mode, day, result, started_at, updated_at from public.survival_runs where player_id = ' + plWho() + ' order by started_at desc limit 30;'); }
+  try { CL.runs = await clRpc('sv_runs', me()); }
   catch (e) { CL.runs = []; }
   render();
 }
